@@ -35,7 +35,7 @@ dp = Dispatcher()
 
 KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="🍽 Я поела")],
+        [KeyboardButton(text="🍽 Я поела"), KeyboardButton(text="✏️ Внести приём пищи")],
         [KeyboardButton(text="📊 Статистика за сегодня"), KeyboardButton(text="🌙 Тихий час")],
     ],
     resize_keyboard=True,
@@ -99,6 +99,33 @@ async def ate(message: Message):
         text = f"Умница! Напомню поесть через 3 с половиной часа (в {remind:%H:%M})"
     else:
         text = f"Умница! Через 3,5 часа будет тихий час, поэтому напомню в {remind:%H:%M}"
+    await message.answer(text, reply_markup=KEYBOARD)
+
+
+@dp.message(F.text == "✏️ Внести приём пищи")
+async def ask_time(message: Message):
+    await message.answer("Напиши, во сколько ты ела, например: 14:30", reply_markup=KEYBOARD)
+
+
+@dp.message(F.text.regexp(r"^\s*([01]?\d|2[0-3])[:.]([0-5]\d)\s*$"))
+async def add_meal(message: Message):
+    user = get_user(message.chat.id)
+    hour, minute = map(int, message.text.strip().replace(".", ":").split(":"))
+    now = datetime.now(ZoneInfo(user["tz"]))
+    meal = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if meal > now:  # это время сегодня ещё не наступило, значит речь о вчерашнем дне
+        meal -= timedelta(days=1)
+    day = "сегодня" if meal.date() == now.date() else "вчера"
+    text = f"Записано: {day} в {meal:%H:%M}."
+    with db:
+        db.execute("INSERT INTO meals VALUES (?, ?)", (user["id"], int(meal.timestamp())))
+    last = db.execute("SELECT MAX(ts) AS ts FROM meals WHERE user_id = ?", (user["id"],)).fetchone()["ts"]
+    if last == int(meal.timestamp()):  # более ранняя запись таймер не меняет
+        remind = reminder_time(user, meal)
+        remind_at = int(remind.timestamp()) if remind > now else None
+        with db:
+            db.execute("UPDATE users SET remind_at = ? WHERE id = ?", (remind_at, user["id"]))
+        text += f" Напомню в {remind:%H:%M}." if remind_at else " Уже пора перекусить!"
     await message.answer(text, reply_markup=KEYBOARD)
 
 
@@ -187,13 +214,13 @@ async def reminder_loop(bot: Bot):
 async def start_web(port):
     """Нужно только для Render: веб-сервис обязан слушать порт."""
     app = web.Application()
-    app.router.add_get("/", lambda request: ok())
+    app.router.add_get("/", ok)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", port).start()
 
 
-async def ok():
+async def ok(request):
     return web.Response(text="OK")
 
 
